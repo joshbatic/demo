@@ -1,7 +1,7 @@
 {
   "name": "demo-songwriting",
   "productName": "[demo]",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "A lyric notepad for songwriters",
   "main": "main.js",
   "private": true,
