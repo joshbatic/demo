@@ -425,13 +425,24 @@ struct RichTextEditor: UIViewRepresentable {
         func textViewDidChangeSelection(_ tv: UITextView) {
             // a co-writer's edit moved the text under the caret: not a move of yours
             if bridge?.applyingRemote == true { return }
+            selectionTask?.cancel()
+            if tv.selectedRange.length > 0 {
+                // a drag-selection: wait until the handles stop moving before the rhyme bar looks at it, so the bar
+                // doesn't change size under your finger (that moved the page while you were selecting a verse)
+                selectionTask = Task { [weak self, weak tv] in
+                    try? await Task.sleep(for: .milliseconds(450))
+                    guard !Task.isCancelled, let tv else { return }
+                    self?.bridge?.onSelection?(tv.text, tv.selectedRange)
+                }
+                return
+            }
             bridge?.onSelection?(tv.text, tv.selectedRange)
-            // only for an empty selection; a drag-selection is left where the finger put it. keepCaretVisible
-            // only centres the line while typing: a tap that moves the caret leaves the page where it is
-            if tv.selectedRange.length == 0, !tv.isTracking, !tv.isDragging, !tv.isDecelerating {
+            // keepCaretVisible only centres the line while typing: a tap that moves the caret leaves the page where it is
+            if !tv.isTracking, !tv.isDragging, !tv.isDecelerating {
                 DispatchQueue.main.async { (tv as? LyricsTextView)?.keepCaretVisible(animated: true) }
             }
         }
+        private var selectionTask: Task<Void, Never>?
 
         /// Return on a [Chorus] line, when an earlier chorus exists, brings that chorus's lines (spec §4.3).
         func textView(_ tv: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
@@ -637,9 +648,11 @@ final class LyricsTextView: UITextView {
 
     /// The web's reveal(): while typing (an empty selection), the line you're on is centred between the top bar
     /// and the rhyme bar (which rides on the keyboard), so you never type off screen and the page keeps a steady
-    /// rhythm; with words selected it only scrolls when the end of the selection goes off screen.
+    /// rhythm; with words selected it leaves the page alone.
     func keepCaretVisible(animated: Bool, center: Bool? = nil) {
-        guard isFirstResponder, let r = selectedTextRange else { return }
+        // with words selected the page stays put: the system scrolls itself while a handle is dragged to the edge,
+        // and chasing the selection's end from here made the page jump while the start handle was moving
+        guard isFirstResponder, let r = selectedTextRange, r.isEmpty else { return }
         let caret = caretRect(for: r.end)
         guard !caret.isNull, !caret.isInfinite, caret.height > 0 else { return }
         let centre = center ?? (r.isEmpty && Date().timeIntervalSince(lastTyped) < 0.8)
@@ -666,7 +679,7 @@ final class LyricsTextView: UITextView {
 
     /// UIKit's own "scroll the caret into view" doesn't know about the floating bars: while typing, ours runs instead.
     override func scrollRectToVisible(_ rect: CGRect, animated: Bool) {
-        if isFirstResponder && !revealing && !isTracking && !isDragging {
+        if isFirstResponder && !revealing && !isTracking && !isDragging && selectedRange.length == 0 {
             DispatchQueue.main.async { [weak self] in self?.keepCaretVisible(animated: true) }
             return
         }
